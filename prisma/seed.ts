@@ -1,52 +1,68 @@
 import "dotenv/config";
 import { prisma } from "../src/db";
-import { LeadStatus, NoteType } from "../src/generated/prisma/client";
+import { hashPassword } from "../src/auth";
+import { UserRole } from "../src/generated/prisma/client";
+
+const SUPER_ADMIN_ID = process.env.SUPER_ADMIN_ID || "ZSA-0001";
+const SUPER_ADMIN_NAME = process.env.SUPER_ADMIN_NAME || "Aarav Mehta";
+const SUPER_ADMIN_EMAIL = (
+  process.env.SUPER_ADMIN_EMAIL || "superadmin@zolvit.io"
+)
+  .trim()
+  .toLowerCase();
+const SUPER_ADMIN_PASSWORD = process.env.SUPER_ADMIN_PASSWORD || "Super@123";
 
 async function main() {
-  const leads = [
-    {
-      name: "Ananya Sharma",
-      email: "ananya@brighttech.in",
-      phone: "9840011223",
-      company: "BrightTech Solutions",
-      status: LeadStatus.QUALIFIED,
-      source: "Referral",
-    },
-    {
-      name: "Vikram Reddy",
-      email: "vikram@coastalbuilds.in",
-      phone: "9900112233",
-      company: "Coastal Builds",
-      status: LeadStatus.NEW,
-      source: "LinkedIn",
-    },
-    {
-      name: "Meera Nair",
-      email: "meera@finflow.in",
-      phone: "9811223344",
-      company: "FinFlow Pvt Ltd",
-      status: LeadStatus.WON,
-      source: "Website",
-    },
-  ];
+  console.log("Seeding predefined Super Admin account...");
 
-  for (const data of leads) {
-    const lead = await prisma.lead.upsert({
-      where: { email: data.email },
-      update: {},
-      create: data,
-    });
+  const existing = await prisma.user.findFirst({
+    where: {
+      OR: [{ email: SUPER_ADMIN_EMAIL }, { loginId: SUPER_ADMIN_ID }],
+    },
+  });
 
-    await prisma.note.create({
+  if (!existing) {
+    const created = await prisma.user.create({
       data: {
-        leadId: lead.id,
-        type: NoteType.NOTE,
-        content: `Initial lead imported from ${data.source}.`,
+        loginId: SUPER_ADMIN_ID,
+        name: SUPER_ADMIN_NAME,
+        email: SUPER_ADMIN_EMAIL,
+        passwordHash: hashPassword(SUPER_ADMIN_PASSWORD),
+        role: UserRole.SUPER_ADMIN,
+        title: "Platform Super Admin",
+        isActive: true,
+        mustChangePassword: false,
+        credentialsIssuedAt: new Date(),
       },
     });
+
+    await prisma.auditLog.create({
+      data: {
+        actorId: created.id,
+        actorEmail: created.email,
+        actorRole: created.role,
+        companyId: null,
+        action: "SUPER_ADMIN_INITIALIZED",
+        entityType: "User",
+        entityId: created.id,
+        summary: `Initialized predefined Super Admin (${created.loginId} / ${created.email}).`,
+      },
+    });
+
+    console.log("Predefined Super Admin created!");
+  } else {
+    console.log("Predefined Super Admin already exists — leaving credentials intact.");
   }
 
-  console.log("Seed complete.");
+  console.log("");
+  console.log("==============================================");
+  console.log("  PREDEFINED SUPER ADMIN CREDENTIALS");
+  console.log(`  Login ID : ${SUPER_ADMIN_ID}`);
+  console.log(`  Email    : ${SUPER_ADMIN_EMAIL}`);
+  console.log(`  Password : ${SUPER_ADMIN_PASSWORD}`);
+  console.log("==============================================");
+  console.log("All Admin IDs (ADM-xxxx) are created & issued inside the Super Admin portal.");
+  console.log("All Client IDs (CLT-xxx-xxxx) are created & issued inside each Company Admin portal.");
 }
 
 main()

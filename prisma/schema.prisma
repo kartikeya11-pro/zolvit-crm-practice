@@ -7,6 +7,18 @@ datasource db {
   provider = "postgresql"
 }
 
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  CLIENT
+}
+
+enum CompanyPlan {
+  STARTER
+  GROWTH
+  ENTERPRISE
+}
+
 enum LeadStatus {
   NEW
   CONTACTED
@@ -22,24 +34,175 @@ enum NoteType {
   MEETING
 }
 
+enum RequirementStatus {
+  SUBMITTED
+  IN_REVIEW
+  IN_PROGRESS
+  AWAITING_CLIENT
+  COMPLETED
+  REJECTED
+}
+
+enum RequirementPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+model Company {
+  id           String        @id @default(uuid())
+  name         String
+  slug         String        @unique
+  industry     String?
+  website      String?
+  email        String?
+  phone        String?
+  address      String?
+  logoColor    String        @default("#2563eb")
+  plan         CompanyPlan   @default(GROWTH)
+  isActive     Boolean       @default(true)
+  users        User[]
+  leads        Lead[]
+  requirements Requirement[]
+  auditLogs    AuditLog[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+}
+
+model User {
+  id                    String               @id @default(uuid())
+  loginId               String               @unique
+  name                  String
+  email                 String               @unique
+  passwordHash          String
+  role                  UserRole
+  title                 String?
+  phone                 String?
+  isActive              Boolean              @default(true)
+  mustChangePassword    Boolean              @default(false)
+  credentialsIssuedAt   DateTime?
+  lastLoginAt           DateTime?
+  companyId             String?
+  company               Company?             @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  createdById           String?
+  createdBy             User?                @relation("EnrolledBy", fields: [createdById], references: [id], onDelete: SetNull)
+  enrolledUsers         User[]               @relation("EnrolledBy")
+  submittedRequirements Requirement[]        @relation("ClientRequirements")
+  assignedRequirements  Requirement[]        @relation("AdminRequirements")
+  requirementComments   RequirementComment[]
+  notes                 Note[]
+  auditLogs             AuditLog[]
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  @@index([role])
+  @@index([companyId])
+  @@index([createdById])
+}
+
 model Lead {
-  id        String     @id @default(uuid())
-  name      String
-  email     String     @unique
-  phone     String?
-  company   String?
-  status    LeadStatus @default(NEW)
-  source    String?
-  notes     Note[]
-  createdAt DateTime   @default(now())
-  updatedAt DateTime   @updatedAt
+  id             String     @id @default(uuid())
+  name           String
+  email          String     @unique
+  phone          String?
+  company        String?
+  companyId      String?
+  companyRef     Company?   @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  status         LeadStatus @default(NEW)
+  source         String?
+  value          Float?     @default(0)
+  score          Int        @default(40)
+  nextFollowUpAt DateTime?
+  notes          Note[]
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  @@index([companyId])
+  @@index([status])
 }
 
 model Note {
   id        String   @id @default(uuid())
   leadId    String
   lead      Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  authorId  String?
+  author    User?    @relation(fields: [authorId], references: [id], onDelete: SetNull)
   content   String
   type      NoteType @default(NOTE)
   createdAt DateTime @default(now())
+
+  @@index([leadId])
+}
+
+model Requirement {
+  id              String                 @id @default(uuid())
+  code            String                 @unique
+  title           String
+  category        String                 @default("General")
+  description     String
+  status          RequirementStatus      @default(SUBMITTED)
+  priority        RequirementPriority    @default(MEDIUM)
+  budget          Float?
+  targetDate      DateTime?
+  progress        Int                    @default(0)
+  tags            String[]               @default([])
+  companyId       String
+  company         Company                @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  clientId        String
+  client          User                   @relation("ClientRequirements", fields: [clientId], references: [id], onDelete: Cascade)
+  assignedAdminId String?
+  assignedAdmin   User?                  @relation("AdminRequirements", fields: [assignedAdminId], references: [id], onDelete: SetNull)
+  comments        RequirementComment[]
+  milestones      RequirementMilestone[]
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  @@index([companyId])
+  @@index([clientId])
+  @@index([status])
+  @@index([priority])
+}
+
+model RequirementComment {
+  id            String      @id @default(uuid())
+  requirementId String
+  requirement   Requirement @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  authorId      String
+  author        User        @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  body          String
+  isInternal    Boolean     @default(false)
+  createdAt     DateTime    @default(now())
+
+  @@index([requirementId])
+}
+
+model RequirementMilestone {
+  id            String      @id @default(uuid())
+  requirementId String
+  requirement   Requirement @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  title         String
+  isDone        Boolean     @default(false)
+  dueDate       DateTime?
+  createdAt     DateTime    @default(now())
+
+  @@index([requirementId])
+}
+
+model AuditLog {
+  id         String    @id @default(uuid())
+  actorId    String?
+  actor      User?     @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail String
+  actorRole  UserRole?
+  companyId  String?
+  company    Company?  @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?
+  summary    String
+  createdAt  DateTime  @default(now())
+
+  @@index([companyId])
+  @@index([createdAt])
 }

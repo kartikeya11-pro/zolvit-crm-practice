@@ -1,464 +1,532 @@
-import { useEffect, useState } from "react";
-
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:4000";
-const STATUSES = ["NEW", "CONTACTED", "QUALIFIED", "WON", "LOST"];
-const NOTE_TYPES = ["NOTE", "CALL", "EMAIL", "MEETING"];
-
-function getInitials(name = "") {
-  return name
-    .split(" ")
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0].toUpperCase())
-    .join("");
-}
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  apiRequest,
+  getInitials,
+  getStoredToken,
+  labelize,
+  onUnauthorized,
+  setStoredToken,
+} from "./api";
+import AuditModule from "./components/AuditModule";
+import CommandPalette from "./components/CommandPalette";
+import CompaniesModule from "./components/CompaniesModule";
+import DashboardHome from "./components/DashboardHome";
+import ForcePasswordChangeView from "./components/ForcePasswordChangeView";
+import {
+  IconActivity,
+  IconBuilding,
+  IconClipboard,
+  IconDashboard,
+  IconLogout,
+  IconMenu,
+  IconPlus,
+  IconSearch,
+  IconSettings,
+  IconTarget,
+  IconUsers,
+} from "./components/Icons";
+import LeadsModule from "./components/LeadsModule";
+import LoginView from "./components/LoginView";
+import ProfileModal from "./components/ProfileModal";
+import RequirementsModule from "./components/RequirementsModule";
+import UsersModule from "./components/UsersModule";
 
 export default function App() {
-  const [leads, setLeads] = useState([]);
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [user, setUser] = useState(null);
+  const [booting, setBooting] = useState(true);
+  const [activeView, setActiveView] = useState("dashboard");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  // Add Lead Modal
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    email: "",
-    phone: "",
-    company: "",
-    source: "Website",
-  });
+  const [companies, setCompanies] = useState([]);
+  const [companyFilter, setCompanyFilter] = useState("");
+  const [summary, setSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
 
-  // Lead Detail Drawer
-  const [selectedLead, setSelectedLead] = useState(null);
-  const [noteContent, setNoteContent] = useState("");
-  const [noteType, setNoteType] = useState("NOTE");
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
+  const [openLeadModal, setOpenLeadModal] = useState(false);
+  const [openReqModal, setOpenReqModal] = useState(false);
+  const [toasts, setToasts] = useState([]);
 
-  async function fetchLeads() {
-    setLoading(true);
-    setError("");
-    try {
-      const params = new URLSearchParams();
-      if (statusFilter) params.set("status", statusFilter);
-      if (search.trim()) params.set("search", search.trim());
-      const res = await fetch(`${API_URL}/leads?${params.toString()}`);
-      if (!res.ok) throw new Error("Failed to load leads");
-      setLeads(await res.json());
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }
+  const notify = useCallback((message, type = "info") => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setToasts((prev) => [...prev, { id, message, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3400);
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    setStoredToken("");
+    setUser(null);
+    setSummary(null);
+    setCompanies([]);
+    setCompanyFilter("");
+    setActiveView("dashboard");
+  }, []);
 
   useEffect(() => {
-    const timer = setTimeout(fetchLeads, 200);
-    return () => clearTimeout(timer);
-  }, [statusFilter, search]);
+    onUnauthorized(() => {
+      handleLogout();
+      notify("Your session expired. Please sign in again.", "error");
+    });
+  }, [handleLogout, notify]);
 
-  async function openLeadDrawer(id) {
-    setError("");
-    try {
-      const res = await fetch(`${API_URL}/leads/${id}`);
-      if (!res.ok) throw new Error("Could not load lead details");
-      setSelectedLead(await res.json());
-    } catch (err) {
-      setError(err.message);
+  // Restore session on mount
+  useEffect(() => {
+    const token = getStoredToken();
+    if (!token) {
+      setBooting(false);
+      return;
     }
-  }
+    apiRequest("/auth/me")
+      .then((res) => {
+        setUser(res.user);
+      })
+      .catch(() => {
+        setStoredToken("");
+      })
+      .finally(() => setBooting(false));
+  }, []);
 
-  async function handleCreate(e) {
-    e.preventDefault();
-    setError("");
+  const loadCompanies = useCallback(async () => {
+    if (!user) return;
     try {
-      const res = await fetch(`${API_URL}/leads`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Could not create lead");
-      setForm({ name: "", email: "", phone: "", company: "", source: "Website" });
-      setShowAddModal(false);
-      fetchLeads();
-    } catch (err) {
-      setError(err.message);
+      const data = await apiRequest("/companies");
+      setCompanies(data || []);
+    } catch {
+      // silent for non-critical sidebar reload
     }
-  }
+  }, [user]);
 
-  async function handleStatusChange(id, newStatus) {
-    setError("");
+  const loadSummary = useCallback(async () => {
+    if (!user) return;
+    setSummaryLoading(true);
     try {
-      const res = await fetch(`${API_URL}/leads/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: newStatus }),
-      });
-      if (!res.ok) throw new Error("Failed to update status");
-      setLeads((prev) =>
-        prev.map((l) => (l.id === id ? { ...l, status: newStatus } : l))
-      );
-      if (selectedLead?.id === id) {
-        setSelectedLead((prev) => ({ ...prev, status: newStatus }));
+      const qs =
+        user.role === "SUPER_ADMIN" && companyFilter
+          ? `?companyId=${encodeURIComponent(companyFilter)}`
+          : "";
+      const data = await apiRequest(`/dashboard/summary${qs}`);
+      setSummary(data);
+    } catch (err) {
+      notify(err.message, "error");
+    } finally {
+      setSummaryLoading(false);
+    }
+  }, [user, companyFilter, notify]);
+
+  useEffect(() => {
+    if (user) {
+      loadCompanies();
+      loadSummary();
+    }
+  }, [user, companyFilter, loadCompanies, loadSummary]);
+
+  // Global Ctrl+K / Cmd+K shortcut
+  useEffect(() => {
+    if (!user) return;
+    function onKey(e) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
       }
-    } catch (err) {
-      setError(err.message);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [user]);
+
+  function handleAuthenticated(token, loggedInUser) {
+    setStoredToken(token);
+    setUser(loggedInUser);
+    setActiveView("dashboard");
+    setCompanyFilter("");
+    notify(`Signed in as ${loggedInUser.name} (${labelize(loggedInUser.role)})`, "success");
+  }
+
+  function handleQuickAction(action) {
+    if (action === "new-lead") {
+      setActiveView("leads");
+      setOpenLeadModal(true);
+    } else if (action === "new-requirement") {
+      setActiveView("requirements");
+      setOpenReqModal(true);
     }
   }
 
-  async function handleDelete(id) {
-    setError("");
-    try {
-      const res = await fetch(`${API_URL}/leads/${id}`, { method: "DELETE" });
-      if (!res.ok) throw new Error("Failed to delete lead");
-      setLeads((prev) => prev.filter((l) => l.id !== id));
-      if (selectedLead?.id === id) setSelectedLead(null);
-    } catch (err) {
-      setError(err.message);
-    }
+  function handleSelectCompanyLens(id) {
+    setCompanyFilter(id);
+    setActiveView("dashboard");
+    const target = companies.find((c) => c.id === id);
+    if (target) notify(`Filtered workspace lens to ${target.name}`, "info");
   }
 
-  async function handleAddNote(e) {
-    e.preventDefault();
-    if (!selectedLead || !noteContent.trim()) return;
-    setError("");
-    try {
-      const res = await fetch(`${API_URL}/leads/${selectedLead.id}/notes`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: noteContent.trim(), type: noteType }),
+  const navItems = useMemo(() => {
+    if (!user) return [];
+    const k = summary?.kpis || {};
+    if (user.role === "SUPER_ADMIN") {
+      return [
+        { id: "dashboard", label: "Overview", icon: IconDashboard, section: "Platform" },
+        { id: "companies", label: "Companies", icon: IconBuilding, badge: k.totalCompanies, section: "Platform" },
+        { id: "users", label: "Admins & Clients", icon: IconUsers, badge: (k.totalAdmins || 0) + (k.totalClients || 0), section: "Platform" },
+        { id: "leads", label: "Leads Pipeline", icon: IconTarget, badge: k.totalLeads, section: "Operations" },
+        {
+          id: "requirements",
+          label: "Requirements",
+          icon: IconClipboard,
+          badge: k.overdueRequirements > 0 ? `${k.overdueRequirements}!` : k.openRequirements,
+          danger: k.overdueRequirements > 0,
+          section: "Operations",
+        },
+        { id: "audit", label: "Audit Trail", icon: IconActivity, section: "Governance" },
+      ];
+    }
+    if (user.role === "ADMIN") {
+      return [
+        { id: "dashboard", label: "Overview", icon: IconDashboard, section: "Workspace" },
+        { id: "companies", label: "Company Profile", icon: IconBuilding, section: "Workspace" },
+        { id: "users", label: "Company Clients", icon: IconUsers, badge: k.totalClients, section: "Workspace" },
+        { id: "leads", label: "Leads Pipeline", icon: IconTarget, badge: k.totalLeads, section: "Operations" },
+        {
+          id: "requirements",
+          label: "Requirements",
+          icon: IconClipboard,
+          badge: k.overdueRequirements > 0 ? `${k.overdueRequirements}!` : k.openRequirements,
+          danger: k.overdueRequirements > 0,
+          section: "Operations",
+        },
+        { id: "audit", label: "Audit Log", icon: IconActivity, section: "Governance" },
+      ];
+    }
+    return [
+      { id: "dashboard", label: "Portal Home", icon: IconDashboard, section: "Client Portal" },
+      {
+        id: "requirements",
+        label: "Requirements",
+        icon: IconClipboard,
+        badge: k.activeRequirements,
+        section: "Client Portal",
+      },
+    ];
+  }, [user, summary]);
+
+  const commands = useMemo(() => {
+    if (!user) return [];
+    const list = navItems.map((item) => {
+      const Icon = item.icon;
+      return {
+        id: `nav-${item.id}`,
+        label: `Go to ${item.label}`,
+        group: "Navigate",
+        icon: <Icon size={16} />,
+        action: () => setActiveView(item.id),
+      };
+    });
+    if (user.role !== "CLIENT") {
+      list.push({
+        id: "act-lead",
+        label: "Create New Lead",
+        group: "Quick Action",
+        keywords: "add lead deal prospect",
+        icon: <IconPlus size={16} />,
+        action: () => handleQuickAction("new-lead"),
       });
-      const created = await res.json();
-      if (!res.ok) throw new Error(created.error || "Could not add note");
-      setSelectedLead((prev) => ({
-        ...prev,
-        notes: [created, ...(prev.notes || [])],
-      }));
-      setLeads((prev) =>
-        prev.map((l) =>
-          l.id === selectedLead.id
-            ? { ...l, _count: { notes: (l._count?.notes ?? 0) + 1 } }
-            : l
-        )
-      );
-      setNoteContent("");
-    } catch (err) {
-      setError(err.message);
     }
+    list.push({
+      id: "act-req",
+      label: "Submit Customer Requirement",
+      group: "Quick Action",
+      keywords: "new request ticket",
+      icon: <IconPlus size={16} />,
+      action: () => handleQuickAction("new-requirement"),
+    });
+    list.push({
+      id: "act-profile",
+      label: "Account Settings & Password",
+      group: "Account",
+      icon: <IconSettings size={16} />,
+      action: () => setShowProfile(true),
+    });
+    list.push({
+      id: "act-logout",
+      label: "Sign Out",
+      group: "Account",
+      icon: <IconLogout size={16} />,
+      action: handleLogout,
+    });
+    return list;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, navItems, handleLogout]);
+
+  if (booting) {
+    return (
+      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "var(--text-muted)" }}>
+        Loading Zolvit CRM...
+      </div>
+    );
   }
 
-  const countByStatus = (status) => leads.filter((l) => l.status === status).length;
+  if (!user) {
+    return (
+      <>
+        <LoginView onAuthenticated={handleAuthenticated} />
+        <div className="toast-stack">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.type}`}>{t.message}</div>
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  if (user.mustChangePassword) {
+    return (
+      <>
+        <ForcePasswordChangeView
+          user={user}
+          onCompleted={(updatedUser) => {
+            setUser(updatedUser);
+            notify("Password updated! Welcome to your workspace.", "success");
+          }}
+          onLogout={handleLogout}
+        />
+        <div className="toast-stack">
+          {toasts.map((t) => (
+            <div key={t.id} className={`toast ${t.type}`}>{t.message}</div>
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  const sections = [...new Set(navItems.map((i) => i.section))];
+  const activeNavLabel = navItems.find((i) => i.id === activeView)?.label || "Workspace";
 
   return (
-    <div className="app">
-      {/* Header */}
-      <header className="header">
-        <div>
-          <h1>CRM Leads Dashboard</h1>
-          <p>Manage pipeline stages, follow-ups, and lead notes in real time</p>
+    <div className="shell" data-role={user.role}>
+      {/* Sidebar */}
+      <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
+        <div className="sidebar-top">
+          <div className="brand-mark dark">Z</div>
+          <div>
+            <div className="sidebar-brand-title">Zolvit CRM</div>
+            <div className="sidebar-brand-role">{labelize(user.role)}</div>
+          </div>
         </div>
-        <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
-          + Add Lead
-        </button>
-      </header>
 
-      {error && (
-        <div className="alert">
-          <span>{error}</span>
-          <button
-            onClick={() => setError("")}
-            style={{ background: "none", border: "none", cursor: "pointer", fontWeight: 700 }}
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
-      {/* KPI Cards */}
-      <section className="kpi-grid">
-        <div className="kpi-card">
-          <div className="kpi-label">Total Leads</div>
-          <div className="kpi-value">{leads.length}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">New</div>
-          <div className="kpi-value">{countByStatus("NEW")}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Qualified</div>
-          <div className="kpi-value">{countByStatus("QUALIFIED")}</div>
-        </div>
-        <div className="kpi-card">
-          <div className="kpi-label">Won</div>
-          <div className="kpi-value">{countByStatus("WON")}</div>
-        </div>
-      </section>
-
-      {/* Main Table Card */}
-      <section className="card">
-        <div className="toolbar">
-          <input
-            className="input search-input"
-            placeholder="Search by name, email, or company..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+        <div className="sidebar-company-pill">
+          <span
+            className="company-dot"
+            style={{ background: user.company?.logoColor || "var(--primary)" }}
           />
-          <select
-            className="select"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-          >
-            <option value="">All Statuses</option>
-            {STATUSES.map((s) => (
-              <option key={s} value={s}>{s}</option>
-            ))}
-          </select>
+          <div style={{ minWidth: 0 }}>
+            <div className="sidebar-company-name">
+              {user.role === "SUPER_ADMIN"
+                ? companyFilter
+                  ? companies.find((c) => c.id === companyFilter)?.name || "Filtered Workspace"
+                  : "All Companies"
+                : user.company?.name || "Workspace"}
+            </div>
+            <div className="sidebar-company-sub">
+              {user.role === "SUPER_ADMIN"
+                ? `${companies.length} tenants active`
+                : user.company?.plan
+                  ? `${user.company.plan} plan`
+                  : "Client Portal"}
+            </div>
+          </div>
         </div>
 
-        <div className="table-wrap">
-          {loading ? (
-            <div className="empty">Loading leads...</div>
-          ) : leads.length === 0 ? (
-            <div className="empty">No leads match your current filter.</div>
-          ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Lead</th>
-                  <th>Company</th>
-                  <th>Status</th>
-                  <th>Notes</th>
-                  <th style={{ textAlign: "right" }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {leads.map((lead) => (
-                  <tr key={lead.id}>
-                    <td>
-                      <div className="lead-cell" onClick={() => openLeadDrawer(lead.id)}>
-                        <div className="avatar">{getInitials(lead.name)}</div>
-                        <div>
-                          <div className="lead-name">{lead.name}</div>
-                          <div className="lead-sub">{lead.email}</div>
-                        </div>
-                      </div>
-                    </td>
-                    <td>{lead.company || "—"}</td>
-                    <td>
-                      <select
-                        className={`status-select status-${lead.status}`}
-                        value={lead.status}
-                        onChange={(e) => handleStatusChange(lead.id, e.target.value)}
-                      >
-                        {STATUSES.map((s) => (
-                          <option key={s} value={s}>{s}</option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      <button className="note-pill" onClick={() => openLeadDrawer(lead.id)}>
-                        {lead._count?.notes ?? 0} notes
-                      </button>
-                    </td>
-                    <td style={{ textAlign: "right" }}>
-                      <button
-                        className="btn btn-ghost-danger"
-                        onClick={() => handleDelete(lead.id)}
-                      >
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
+        <nav className="sidebar-nav">
+          {sections.map((section) => (
+            <div key={section}>
+              <div className="nav-section-label">{section}</div>
+              {navItems
+                .filter((i) => i.section === section)
+                .map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`nav-item ${activeView === item.id ? "active" : ""}`}
+                      onClick={() => {
+                        setActiveView(item.id);
+                        setSidebarOpen(false);
+                      }}
+                    >
+                      <span className="nav-item-left">
+                        <Icon size={17} />
+                        <span>{item.label}</span>
+                      </span>
+                      {item.badge !== undefined && item.badge !== null && (
+                        <span className={`nav-badge ${item.danger ? "danger" : ""}`}>
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+            </div>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="user-card">
+            <div className="avatar sm">{getInitials(user.name)}</div>
+            <div className="user-meta">
+              <div className="user-name">{user.name}</div>
+              <div className="user-email">
+                {user.loginId ? `${user.loginId} · ` : ""}{user.email}
+              </div>
+            </div>
+            <button
+              className="btn btn-ghost btn-sm"
+              title="Account Settings"
+              onClick={() => setShowProfile(true)}
+            >
+              <IconSettings size={15} />
+            </button>
+            <button
+              className="btn btn-ghost btn-sm"
+              title="Sign Out"
+              onClick={handleLogout}
+            >
+              <IconLogout size={15} />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <div className="main-area">
+        <header className="topbar">
+          <div className="topbar-left">
+            <button
+              className="mobile-menu-btn"
+              onClick={() => setSidebarOpen((v) => !v)}
+              aria-label="Toggle menu"
+            >
+              <IconMenu size={18} />
+            </button>
+            <div className="topbar-title">{activeNavLabel}</div>
+          </div>
+
+          <div className="topbar-right">
+            {user.role === "SUPER_ADMIN" && companies.length > 0 && (
+              <select
+                className="select"
+                style={{ padding: "6px 10px", fontSize: "0.79rem" }}
+                value={companyFilter}
+                onChange={(e) => setCompanyFilter(e.target.value)}
+                title="Switch Super Admin company filter lens"
+              >
+                <option value="">Lens: All Companies</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    Lens: {c.name}
+                  </option>
                 ))}
-              </tbody>
-            </table>
+              </select>
+            )}
+            <button className="cmd-trigger" onClick={() => setCmdOpen(true)}>
+              <IconSearch size={14} />
+              <span>Quick jump</span>
+              <span className="kbd">Ctrl+K</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="page-content">
+          {activeView === "dashboard" && (
+            <DashboardHome
+              user={user}
+              summary={summary}
+              loading={summaryLoading}
+              onNavigate={setActiveView}
+              onQuickAction={handleQuickAction}
+              onSelectCompanyLens={handleSelectCompanyLens}
+            />
           )}
-        </div>
-      </section>
+          {activeView === "leads" && user.role !== "CLIENT" && (
+            <LeadsModule
+              user={user}
+              companies={companies}
+              companyFilter={companyFilter}
+              notify={notify}
+              initialOpenModal={openLeadModal}
+              onClearOpenModal={() => setOpenLeadModal(false)}
+              onDataChanged={loadSummary}
+            />
+          )}
+          {activeView === "requirements" && (
+            <RequirementsModule
+              user={user}
+              companies={companies}
+              companyFilter={companyFilter}
+              notify={notify}
+              initialOpenModal={openReqModal}
+              onClearOpenModal={() => setOpenReqModal(false)}
+              onDataChanged={loadSummary}
+            />
+          )}
+          {activeView === "companies" && user.role !== "CLIENT" && (
+            <CompaniesModule
+              user={user}
+              companies={companies}
+              reloadCompanies={loadCompanies}
+              notify={notify}
+              onSelectCompanyLens={handleSelectCompanyLens}
+              onDataChanged={loadSummary}
+            />
+          )}
+          {activeView === "users" && user.role !== "CLIENT" && (
+            <UsersModule
+              user={user}
+              companies={companies}
+              companyFilter={companyFilter}
+              notify={notify}
+              onNavigateCompanies={() => setActiveView("companies")}
+              onDataChanged={() => {
+                loadSummary();
+                loadCompanies();
+              }}
+            />
+          )}
+          {activeView === "audit" && user.role !== "CLIENT" && (
+            <AuditModule
+              user={user}
+              companyFilter={companyFilter}
+              notify={notify}
+            />
+          )}
+        </main>
+      </div>
 
-      {/* Add Lead Modal */}
-      {showAddModal && (
-        <div className="backdrop" onClick={() => setShowAddModal(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2>Add New Lead</h2>
-              <button
-                className="btn btn-secondary"
-                style={{ padding: "4px 8px" }}
-                onClick={() => setShowAddModal(false)}
-              >
-                ✕
-              </button>
-            </div>
-            <form onSubmit={handleCreate}>
-              <div className="modal-body">
-                <div className="field">
-                  <label>Full Name *</label>
-                  <input
-                    className="input"
-                    required
-                    value={form.name}
-                    onChange={(e) => setForm({ ...form, name: e.target.value })}
-                    placeholder="e.g. Karthik Rao"
-                  />
-                </div>
-                <div className="field">
-                  <label>Email *</label>
-                  <input
-                    className="input"
-                    required
-                    type="email"
-                    value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
-                    placeholder="karthik@company.in"
-                  />
-                </div>
-                <div className="field">
-                  <label>Phone</label>
-                  <input
-                    className="input"
-                    value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                    placeholder="9876543210"
-                  />
-                </div>
-                <div className="field">
-                  <label>Company</label>
-                  <input
-                    className="input"
-                    value={form.company}
-                    onChange={(e) => setForm({ ...form, company: e.target.value })}
-                    placeholder="Company Pvt Ltd"
-                  />
-                </div>
-                <div className="field">
-                  <label>Source</label>
-                  <select
-                    className="select"
-                    value={form.source}
-                    onChange={(e) => setForm({ ...form, source: e.target.value })}
-                  >
-                    <option value="Website">Website</option>
-                    <option value="Referral">Referral</option>
-                    <option value="LinkedIn">LinkedIn</option>
-                    <option value="Cold Outreach">Cold Outreach</option>
-                  </select>
-                </div>
-              </div>
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => setShowAddModal(false)}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  Save Lead
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+      {/* Mobile Sidebar Backdrop */}
+      {sidebarOpen && (
+        <div
+          style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.3)", zIndex: 25 }}
+          onClick={() => setSidebarOpen(false)}
+        />
       )}
 
-      {/* Lead Detail & Notes Drawer */}
-      {selectedLead && (
-        <div className="drawer-backdrop" onClick={() => setSelectedLead(null)}>
-          <div className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <div>
-                <h2>{selectedLead.name}</h2>
-                <div className="lead-sub">{selectedLead.email}</div>
-              </div>
-              <button
-                className="btn btn-secondary"
-                style={{ padding: "4px 8px" }}
-                onClick={() => setSelectedLead(null)}
-              >
-                ✕
-              </button>
-            </div>
+      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} commands={commands} />
 
-            <div className="drawer-content">
-              <div className="meta-grid">
-                <div>
-                  <div className="meta-label">Company</div>
-                  <div>{selectedLead.company || "—"}</div>
-                </div>
-                <div>
-                  <div className="meta-label">Phone</div>
-                  <div>{selectedLead.phone || "—"}</div>
-                </div>
-                <div>
-                  <div className="meta-label">Source</div>
-                  <div>{selectedLead.source || "—"}</div>
-                </div>
-                <div>
-                  <div className="meta-label">Status</div>
-                  <select
-                    className={`status-select status-${selectedLead.status}`}
-                    value={selectedLead.status}
-                    onChange={(e) => handleStatusChange(selectedLead.id, e.target.value)}
-                    style={{ marginTop: 2 }}
-                  >
-                    {STATUSES.map((s) => (
-                      <option key={s} value={s}>{s}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <form onSubmit={handleAddNote} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <label style={{ fontSize: "0.85rem", fontWeight: 700 }}>Add Note / Activity</label>
-                  <select
-                    className="select"
-                    value={noteType}
-                    onChange={(e) => setNoteType(e.target.value)}
-                    style={{ padding: "4px 8px", fontSize: "0.78rem" }}
-                  >
-                    {NOTE_TYPES.map((t) => (
-                      <option key={t} value={t}>{t}</option>
-                    ))}
-                  </select>
-                </div>
-                <textarea
-                  className="textarea"
-                  rows={3}
-                  placeholder="Write a call summary, follow-up, or meeting note..."
-                  value={noteContent}
-                  onChange={(e) => setNoteContent(e.target.value)}
-                  required
-                />
-                <button type="submit" className="btn btn-primary">
-                  Add Note
-                </button>
-              </form>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <h3 style={{ fontSize: "0.85rem", fontWeight: 700, color: "#334155" }}>
-                  Activity History ({selectedLead.notes?.length ?? 0})
-                </h3>
-                {(!selectedLead.notes || selectedLead.notes.length === 0) ? (
-                  <div className="lead-sub">No notes yet. Add one above.</div>
-                ) : (
-                  selectedLead.notes.map((n) => (
-                    <div key={n.id} className="note-item">
-                      <div className="note-meta">
-                        <span className="note-type">{n.type}</span>
-                        <span>{new Date(n.createdAt).toLocaleString()}</span>
-                      </div>
-                      <div style={{ fontSize: "0.86rem" }}>{n.content}</div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
+      {showProfile && (
+        <ProfileModal
+          user={user}
+          onClose={() => setShowProfile(false)}
+          onUpdated={(updated) => setUser(updated)}
+          notify={notify}
+        />
       )}
+
+      <div className="toast-stack">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.type}`}>{t.message}</div>
+        ))}
+      </div>
     </div>
   );
 }
