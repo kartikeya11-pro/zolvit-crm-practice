@@ -1,0 +1,2 @@
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+[System.IO.File]::WriteAllText("$PWD\.gitignore", "node_modules/`nfrontend/node_modules/`nfrontend/dist/`ndist/`n.env`nsrc/generated/`n*.log`n", $utf8NoBom)
