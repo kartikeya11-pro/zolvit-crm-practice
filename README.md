@@ -51,7 +51,7 @@ This repository includes a `render.yaml` Blueprint for the API service.
 
 1. In Render, create a new Blueprint and select this GitHub repository, or create a Node web service manually using the values below.
 2. Use the repository root as the service root directory.
-3. Build command: `npm ci && npm run build`
+3. Build command: `npm ci --include=dev && npm run build`
 4. Start command: `npm start`
 5. Set these environment variables in Render:
    - `DATABASE_URL`: Neon pooled connection string (hostname contains `-pooler`).
