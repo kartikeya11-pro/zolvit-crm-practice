@@ -1,3 +1,4 @@
+# Zolvit CRM
 # Zolvit CRM · Controlled 3-Way Enrollment Workspace
 
 Full-stack CRM with **strict invite-only 3-Way Authentication** (**Super Admin → Admin → Client**), auto-generated Login IDs on every enrollment, one-time credential issuance slips, forced first-login password setup, multi-tenant company isolation, customer requirements collaboration, smart lead scoring, Kanban pipeline, SLA radar, immutable audit trails, and CSV exports.
